@@ -1,0 +1,80 @@
+name: Tests
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Ubuntu ${{ matrix.ubuntu }} / Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ubuntu: '26.04', python: '3.14', cxx: g++-15, builds: 'Release Debug' }
+          - { ubuntu: '24.04', python: '3.13', cxx: g++, builds: Release }
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 15
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - &check-cpu
+        name: Check CPU and compiler
+        run: |
+          grep -m1 '^model name' /proc/cpuinfo
+          "$CXX" --version
+          for flag in avx2 fma; do
+            grep -qw "$flag" /proc/cpuinfo || { echo "::error::SIMD tests require $flag"; exit 1; }
+          done
+      - &checkout
+        name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test C++ (${{ matrix.builds }})
+        run: |
+          for config in ${{ matrix.builds }}; do
+            cmake -S . -B "build/$config" -DCMAKE_BUILD_TYPE="$config" -DPRICER_WARNINGS_AS_ERRORS=ON
+            cmake --build "build/$config" --parallel 2
+            ctest --test-dir "build/$config" --output-on-failure --no-tests=error
+          done
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m pip install .
+      - name: Test Python
+        run: python -m pytest -q --build-dir=build/Release
+
+  sanitizers:
+    name: Sanitizers
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      CXX: g++-15
+      # CTest fails on abort even when the CLI is expected to exit with an error.
+      ASAN_OPTIONS: abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:abort_on_error=1
+      TSAN_OPTIONS: halt_on_error=1:abort_on_error=1
+    steps:
+      - *check-cpu
+      - *checkout
+      - name: Test ASan + UBSan, then TSan
+        run: |
+          for checks in address,undefined thread; do
+            cmake -S . -B "build/$checks" \
+              -DCMAKE_CXX_FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=$checks"
+            cmake --build "build/$checks" --parallel 2
+            ctest --test-dir "build/$checks" --output-on-failure --no-tests=error
+          done
