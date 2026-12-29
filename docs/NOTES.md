@@ -23,9 +23,9 @@ estimates are compared using the combined standard error of two independent
 samples.
 
 The 95% half-width is 1.96 times the standard error of the discounted payoffs.
-To check that the intervals are honest, the tests run 200 fixed seeds on
-options with an exact price. About 95% of the intervals should contain it, and
-the tests allow three binomial standard deviations either side.
+The coverage tests run 200 fixed seeds on options with an exact price and
+check that about 95% of the intervals contain it, within three binomial
+standard deviations.
 
 ## Stage 2: plain C++
 
@@ -49,9 +49,10 @@ The command line can change the option, payoff, path count and seed. By default
 it prices the arithmetic option with 100,000 paths and seed 42, and it times
 only the simulation.
 
-There is one known limitation. When an arithmetic option is exactly at the money and its
-price cannot move, rounding can leave a payoff near 1e-13 instead of zero, so
-the all-zero warning does not appear. The Python version behaves the same way.
+There is one known limitation. When an arithmetic option is exactly at the
+money and its price cannot move, rounding can leave a payoff near 1e-13 instead
+of zero, so the all-zero warning does not appear. The Python version behaves
+the same way.
 
 ## Stage 3: control variate
 
@@ -63,27 +64,25 @@ price, on the same paths as the arithmetic one. A pilot run estimates
 doesn't bias the main estimate. Its time is included in the reported time.
 
 The main run uses the user's seed, as the plain version does. The pilot uses
-the same seed with bit 63 set. No valid seed has that bit set, so a pilot can
-never reuse the main stream of another seed, even a neighbouring one. Each
-generator has its own normal distribution, because a distribution can hold
-back a draw for later.
+the same seed with bit 63 set. Valid seeds are below 2^63, so a pilot seed
+can't equal any main seed. Each generator has its own normal distribution,
+because a distribution can keep a spare draw for the next call.
 
 The covariance and variance come from Welford updates. Their sample divisors
 cancel in `b`, and a constant geometric payoff gives exactly zero variance.
 
-The default pilot of 4,096 paths gives plenty of positive geometric payoffs on
-the benchmark and adds only about 4% to the default 100,000 main paths. If the
-pilot has fewer than 30 positive geometric payoffs, or they never vary, `b` is
-set to 0. This stops the program fitting a coefficient from a handful of
-values, although it can't guarantee accurate intervals when payoffs are rare.
-Pilots smaller than 30 paths are rejected, because they would always switch the
-control off.
+The default pilot of 4,096 paths gives enough positive geometric payoffs on
+the benchmark and adds about 4% to the default 100,000 main paths. If the pilot
+has fewer than 30 positive geometric payoffs, or they don't vary, `b` is set to
+0. The minimum avoids fitting `b` from very few values. It doesn't guarantee
+accurate intervals when payoffs are rare. Pilots smaller than 30 paths are
+rejected, because they would always switch the control off.
 
 If every arithmetic payoff in the main run is zero, the program warns and
-reports NaN for the standard error. The correction on its own can still give a
-positive constant, so the error estimate would mean nothing. The corrected mean
-is still reported, so the estimator never depends on what the main sample
-looks like.
+reports NaN for the standard error. In that case the correction can still give
+a positive constant price, with no spread to estimate an error from. The
+corrected mean is reported as usual, so the same estimator is used in every
+case.
 
 ## Stage 4: threads
 
@@ -102,19 +101,20 @@ the full user seed and the block number, with bit 63 of the block number set
 for the pilot. Seeding spreads these inputs over 624 words of generator state.
 The code then copies the original inputs back into the state, away from the
 first word, which loses some of its bits. Different seeds, phases and blocks
-therefore always start from different states. That doesn't prove their streams
-never overlap, so the tests compare the generated draws as well as the prices.
+therefore start from different states. This doesn't rule out overlapping
+streams, so the tests also compare the generated draws.
 
-The pilot is threaded too, because its fixed cost matters more as the main run
-gets faster. The calling thread works alongside `std::jthread` workers. Each
-takes the next block number from an atomic counter and writes its results to
-that block's own slot. Nothing is read until all the workers have joined,
-which is also when an exception from any worker is passed on.
+The pilot is threaded too. As the main run gets faster, the pilot's fixed cost
+becomes a larger share of the total. The calling thread works alongside
+`std::jthread` workers. Each takes the next block number from an atomic counter
+and writes its results to that block's own slot. The results are read after all
+the workers have joined, and any exception from a worker is rethrown at that
+point.
 
 The block results are merged in block order, weighted by their actual path
-counts, so a short last block counts correctly. Floating-point addition gives
-slightly different answers in a different order, so merging in a fixed order is
-what makes the result identical on any number of threads. The merged
+counts, so a short last block counts correctly. Floating-point addition depends
+on order, so a fixed merge order gives the same result on any number of
+threads. The merged
 statistics then go through the same rules for `b` as in stage 3.
 
 Calculating paths is kept separate from handing out blocks, so the SIMD version
@@ -159,9 +159,9 @@ precision, with FMA for the log-return step. It reuses the block runner, the
 ordered merge and the pilot rules. A masked store skips the unused lanes in the
 last group of four, so only real paths are counted.
 
-Two cases are handled specially. With a single averaging date, the arithmetic
-payoff is reused as the geometric one, so rounding can't move `b` away from
-exactly 1. With zero volatility or zero maturity, the scalar threaded code runs
+Two cases are handled separately. With a single averaging date, the arithmetic
+payoff is reused as the geometric one, so rounding differences can't change `b`
+from 1. With zero volatility or zero maturity, the scalar threaded code runs
 instead, because it gives the exact price.
 
 Only `simd.cpp` is compiled with `-mavx2 -mfma`, and ordinary code checks that
@@ -178,16 +178,16 @@ The SIMD version uses
 instead of the Mersenne Twister. Philox works from a key and a counter, so the
 numbers for any path can be produced directly, four lanes at a time. The key is
 the user's seed. The counter holds the path's overall number, with bit 63 set
-for the pilot, and the number of the pair of dates being simulated. Different
-seeds, phases, paths and date pairs therefore never share inputs, although two
-random values can still happen to be equal.
+for the pilot, and the number of the pair of dates being simulated. Each
+combination of seed, phase, path and date pair has its own input. Individual
+random values can still repeat by chance.
 
 Box–Muller turns each Philox output into two normal draws, one for each date in
 the pair, with no rejection step. When the number of dates is odd, the final
 spare draw is dropped. Each uniform is the midpoint of one of 2^52 equal bins,
-so it never reaches 0 or 1, the logarithm stays finite, and the largest draw is
-about 8.57 standard deviations. This is a close but finite approximation to the
-normal distribution.
+so it lies strictly between 0 and 1 and the logarithm stays finite. The largest
+possible draw is about 8.57 standard deviations, so the tails are cut off
+there.
 
 Square roots use the processor's instruction, and exp, log, sin and cos use
 glibc's four-wide AVX2 functions. The tests allow them to differ from scalar
@@ -239,13 +239,14 @@ lower variance. `threaded` and `simd` use all the CPUs available to the process
 unless told otherwise.
 
 The package is built with scikit-build-core 1.2.1 and pybind11 3.1.0, for
-Python 3.13 or newer on x86-64 Linux with glibc. Only package builds make the extension,
-and they skip Catch2, the tests, the profiler and the command-line program, so
-normal builds need no Python packages. Package builds also turn off link-time
-optimisation, so the linker can't move AVX2 or FMA code into ordinary code.
+Python 3.13 or newer on x86-64 Linux with glibc. Only package builds make the
+extension, and they skip Catch2, the tests, the profiler and the command-line
+program, so normal builds need no Python packages. Package builds also turn off
+link-time optimisation, so the linker can't move AVX2 or FMA code into ordinary
+code.
 
-Python is free to run other threads during a simulation, because the GIL is
-released for both phases. The calling thread checks for Ctrl+C between blocks,
+The GIL is released during both simulation phases, so other Python threads
+can run. The calling thread checks for Ctrl+C between blocks,
 about every 100 ms, so a very long block can delay it. Serial runs check at the
 same 1,024-path boundaries. A stop ends the scheduling and waits for the
 workers before Python raises the exception. No Python objects reach the worker
@@ -261,20 +262,20 @@ affected.
 
 The Python tests run against the installed package. One compares it with the
 command-line program, printing 17 significant digits so the numbers match
-exactly. Another sends Ctrl+C from a second Python thread during a long run,
-which only works if the GIL has been released.
+exactly. Another sends Ctrl+C from a second Python thread during a long run, to
+check that the GIL is released.
 
 ### Automated tests
 
 GitHub Actions runs on every branch push and on request. Pull requests aren't a
 separate trigger, because they would repeat the same work. One job builds
 Release and Debug on Ubuntu 26.04 with g++ 15 and Python 3.14, and another
-builds Release on Ubuntu 24.04 with its default g++ and Python 3.13. Each prints
-the processor and compiler first and fails if AVX2 or FMA is missing, so every
-successful run covers SIMD. A third job runs ASan with UBSan, then TSan, on
-Ubuntu 26.04. Warnings count as errors in our own normal builds. Only correctness is
-tested, with no timings. The actions are pinned by commit and have read-only
-access.
+builds Release on Ubuntu 24.04 with its default g++ and Python 3.13. Each
+prints the processor and compiler first and fails if AVX2 or FMA is missing, so
+every successful run covers SIMD. A third job runs ASan with UBSan, then TSan,
+on Ubuntu 26.04. Warnings count as errors in our own normal builds. Only
+correctness is tested, with no timings. The actions are pinned by commit and
+have read-only access.
 
 Our own code is compiled with `-march=x86-64`. Ubuntu 26.04 also ships a g++ 15
 build that allows AVX2 and FMA in every file by default. The first run on 26.04
@@ -301,7 +302,7 @@ The extra short rounds are now balanced for neighbours as well as positions.
 In the earlier SIMD session they repeated one order, so SIMD on one thread
 usually ran straight after an eight-thread run. The ten fully balanced rounds
 from that session give a total speed-up of 17.26×, against 17.30× from all 50,
-so its results stand.
+so the published results were kept.
 
 ### README and charts
 
