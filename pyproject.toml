@@ -1,0 +1,21 @@
+[build-system]
+requires = ["scikit-build-core==1.2.1", "pybind11==3.1.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "option-pricer"
+version = "0.1.0"
+description = "Monte Carlo pricing of Asian and European calls"
+requires-python = ">=3.13"
+
+[project.optional-dependencies]
+charts = ["matplotlib==3.11.2"]
+
+[tool.scikit-build]
+wheel.packages = ["python/option_pricer"]
+cmake.args = ["-GUnix Makefiles"]
+install.strip = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "-rs"
